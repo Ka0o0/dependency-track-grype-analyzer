@@ -41,6 +41,10 @@ func (grypeLoader) Load(ctx context.Context, cfg LoaderConfig) (Provider, Status
 	id := clio.Identification{Name: appName, Version: appVersion}
 	distCfg := v6dist.DefaultConfig()
 	distCfg.ID = id
+	// Surface DB download failures as errors instead of letting grype swallow
+	// them (its internal logger discards output, which left only a cryptic
+	// "database does not exist" behind).
+	distCfg.RequireUpdateCheck = true
 
 	installCfg := v6inst.DefaultConfig(id)
 	installCfg.DBRootDir = cfg.DBDir
