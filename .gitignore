@@ -1,0 +1,16 @@
+# Go build output
+/server/grype-server
+/server/grype-healthcheck
+*.test
+coverage.out
+
+# Local vulnerability DB cache
+grype-db*/
+
+# Java plugin output (built by the plugin agent)
+/plugin/target/
+/plugin/.mvn/
+
+# Editor/OS files
+.DS_Store
+*.swp

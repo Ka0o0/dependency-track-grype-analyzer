@@ -1,0 +1,21 @@
+{
+  "packages": [
+    {
+      "bomRef": "lodash-ref",
+      "purl": "pkg:npm/lodash@4.17.20",
+      "name": "lodash",
+      "version": "4.17.20",
+      "type": "npm"
+    },
+    {
+      "bomRef": "jackson-ref",
+      "purl": "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.0",
+      "name": "jackson-databind",
+      "version": "2.18.0",
+      "type": "maven"
+    }
+  ],
+  "options": {
+    "ignoreUnfixed": false
+  }
+}
