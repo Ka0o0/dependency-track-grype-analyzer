@@ -11,6 +11,9 @@ grype-db*/
 /plugin/target/
 /plugin/.mvn/
 
+# e2e generated plugin classpath directory
+/e2e/build/
+
 # Editor/OS files
 .DS_Store
 *.swp

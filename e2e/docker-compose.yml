@@ -1,0 +1,82 @@
+name: grype-analyzer-e2e
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: "dtrack"
+      POSTGRES_USER: "dtrack"
+      POSTGRES_PASSWORD: "dtrack"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    restart: unless-stopped
+
+  apiserver:
+    image: "dependencytrack/apiserver:${DT_APISERVER_VERSION:-5-snapshot}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DT_DATASOURCE_URL: "jdbc:postgresql://postgres:5432/dtrack"
+      DT_DATASOURCE_USERNAME: "dtrack"
+      DT_DATASOURCE_PASSWORD: "dtrack"
+      DT_BCRYPT_ROUNDS: "4"
+      DT_TELEMETRY_SUBMISSION_DEFAULT_ENABLED: "false"
+    ports:
+      - "${DT_PORT:-8080}:8080"
+    volumes:
+      - apiserver-data:/data
+      # Prepared by e2e/scripts/build-plugin-lib.sh. The official image's
+      # entrypoint uses -cp '...:lib/*:lib-external/*', so this directory is
+      # on the apiserver classpath without changing the image entrypoint.
+      - ./build/plugin-lib:/opt/owasp/dependency-track/lib-external:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-Y", "off", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:9000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+
+  grype-db-init:
+    image: alpine:3.24
+    command: ["sh", "-c", "mkdir -p /var/lib/grype-db && chown -R 65532:65532 /var/lib/grype-db"]
+    volumes:
+      - grype-db:/var/lib/grype-db
+    restart: "no"
+
+  grype-server:
+    build:
+      context: ../server
+      dockerfile: Dockerfile
+    depends_on:
+      grype-db-init:
+        condition: service_completed_successfully
+    environment:
+      GRYPE_SERVER_ADDR: ":8080"
+      GRYPE_SERVER_TOKEN: "${GRYPE_SERVER_TOKEN:-}"
+      GRYPE_DB_DIR: "/var/lib/grype-db"
+      GRYPE_DB_AUTO_UPDATE: "true"
+      GRYPE_DB_UPDATE_INTERVAL: "24h"
+      GRYPE_DB_MAX_BUILT_AGE: "720h"
+    ports:
+      - "${GRYPE_PORT:-8081}:8080"
+    volumes:
+      - grype-db:/var/lib/grype-db
+    healthcheck:
+      test: ["CMD", "/grype-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    restart: unless-stopped
+
+volumes:
+  apiserver-data: {}
+  grype-db: {}
+  postgres-data: {}
