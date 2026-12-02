@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: server (Go)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: repo/server/go.mod
+          cache-dependency-path: repo/server/go.sum
+
+      - name: Check gofmt
+        run: |
+          unformatted="$(gofmt -l repo/server)"
+          if [[ -n "$unformatted" ]]; then
+            echo "The following files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Build
+        working-directory: repo/server
+        run: go build ./...
+
+      - name: Vet
+        working-directory: repo/server
+        run: go vet ./...
+
+      - name: Test
+        working-directory: repo/server
+        run: go test ./...
+
+  plugin:
+    name: plugin (Java 25)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: repo/plugin/pom.xml
+
+      - name: Set up Maven
+        uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: "3.9.16"
+
+      - name: Clone Dependency-Track 5.2.x
+        run: git clone --depth 1 --branch 5.2.x https://github.com/DependencyTrack/dependency-track.git dependency-track
+
+      # Plugin unit tests are offline; they do not need network access to the
+      # Anchore Grype DB. Only the DT snapshot artifacts are installed here.
+      - name: Install Dependency-Track snapshot artifacts
+        run: mvn -B -f dependency-track/pom.xml install -pl vuln-analysis/api,plugin/api,plugin/testing -am -DskipTests
+
+      - name: Verify plugin
+        run: mvn -B -f repo/plugin/pom.xml verify
