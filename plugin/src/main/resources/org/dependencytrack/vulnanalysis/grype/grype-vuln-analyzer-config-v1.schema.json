@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dependencytrack.org/schemas/grype-vuln-analyzer-config-v1.schema.json",
+  "type": "object",
+  "javaInterfaces": [
+    "org.dependencytrack.plugin.api.config.RuntimeConfig"
+  ],
+  "properties": {
+    "enabled": {
+      "type": "boolean",
+      "title": "Enabled",
+      "description": "Whether the Grype vulnerability analyzer should be enabled.",
+      "existingJavaType": "boolean"
+    },
+    "apiUrl": {
+      "type": "string",
+      "title": "API URL",
+      "description": "URL of the Grype scan server.",
+      "format": "uri",
+      "minLength": 1
+    },
+    "apiToken": {
+      "type": "string",
+      "title": "API Token",
+      "description": "Token for authenticating with the Grype scan server.",
+      "minLength": 1,
+      "x-secret-ref": true
+    },
+    "ignoreUnfixed": {
+      "type": "boolean",
+      "title": "Ignore Unfixed",
+      "description": "Whether to ignore vulnerabilities without a fix.",
+      "existingJavaType": "boolean"
+    }
+  },
+  "required": [
+    "enabled"
+  ]
+}
