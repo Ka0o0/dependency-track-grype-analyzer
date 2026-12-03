@@ -69,6 +69,54 @@ GRYPE_API_TOKEN='shared-secret' ./e2e/scripts/enable-analyzer.sh
 
 The container runs as UID/GID 65532, exposes port 8080, mounts `/var/lib/grype-db` as a volume, and uses a small Go binary for `HEALTHCHECK` (no curl required). The healthcheck sends the configured bearer token when `GRYPE_SERVER_TOKEN` is set.
 
+## Installing the server
+
+Release artifacts are attached to [GitHub releases](https://github.com/Ka0o0/dependency-track-grype-analyzer/releases): RPM and DEB packages for amd64, plus a Docker image on GHCR.
+
+### Docker (GHCR)
+
+Images are published to `ghcr.io/ka0o0/dependency-track-grype-analyzer`:
+
+- `latest` — most recent tagged release
+- `1.2.3` — a specific release (tag `v1.2.3`)
+- `dev` — built from `main` on every push
+
+The image is scratch-based: it contains only the static server binary, the healthcheck binary, and CA certificates, runs as non-root UID 65532, and mounts `/var/lib/grype-db` as a volume.
+
+```sh
+docker run -d --name grype-server \
+  -p 8080:8080 \
+  -v grype-db:/var/lib/grype-db \
+  -e GRYPE_SERVER_TOKEN='shared-secret' \
+  ghcr.io/ka0o0/dependency-track-grype-analyzer:latest
+```
+
+### RPM (RHEL / Fedora / Rocky)
+
+Download `grype-server_<version>_amd64.rpm` from a release, then:
+
+```sh
+sudo dnf install ./grype-server_1.2.3_amd64.rpm   # or: yum localinstall
+sudo systemctl enable --now grype-server
+```
+
+Configure via `/etc/sysconfig/grype-server`, then `sudo systemctl restart grype-server`.
+
+### DEB (Debian / Ubuntu)
+
+Download `grype-server_<version>_amd64.deb` from a release, then:
+
+```sh
+sudo apt install ./grype-server_1.2.3_amd64.deb   # or: dpkg -i
+sudo systemctl enable --now grype-server
+```
+
+Configure via `/etc/default/grype-server`, then `sudo systemctl restart grype-server`.
+
+### systemd unit and service user
+
+Both packages install `/usr/lib/systemd/system/grype-server.service`: a simple service running as the dedicated `grype-server` system user (created by the post-install script, no login shell), with `Restart=on-failure` and hardening (`NoNewPrivileges`, `ProtectSystem=strict` with `ReadWritePaths=/var/lib/grype-db`, `PrivateTmp`). The vulnerability DB lives in `/var/lib/grype-db`, owned by that user. The environment file is shipped as a conffile (`%config(noreplace)` on RPM), so package upgrades keep local edits.
+
 ## API contract
 
 All errors are JSON: `{"error":"message"}`. Request bodies are limited to 10 MiB. When `GRYPE_SERVER_TOKEN` is set, every endpoint requires `Authorization: Bearer <token>`.
@@ -254,6 +302,7 @@ make vet                # go vet ./...
 make test               # offline Go unit tests
 make integration-test   # opt-in: real Grype DB download
 make docker-build       # build the scratch-based server image
+make packages           # binaries + rpm/deb into dist/ (version from git tags)
 
 mvn -f plugin/pom.xml verify                 # 32 offline plugin tests
 mvn -f plugin/pom.xml test                   # plugin tests only
