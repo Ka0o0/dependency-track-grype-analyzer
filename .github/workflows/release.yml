@@ -15,7 +15,7 @@ env:
 
 jobs:
   release:
-    name: Packages and Docker image
+    name: Packages, plugin, and Docker image
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -42,6 +42,28 @@ jobs:
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.1
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: plugin/pom.xml
+
+      - name: Set up Maven
+        uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: "3.9.16"
+
+      - name: Clone Dependency-Track 5.2.x
+        run: git clone --depth 1 --branch 5.2.x https://github.com/DependencyTrack/dependency-track.git dependency-track
+
+      - name: Install Dependency-Track snapshot artifacts
+        run: mvn -B -f dependency-track/pom.xml install -pl vuln-analysis/api,plugin/api,plugin/testing -am -DskipTests
+
+      - name: Build plugin
+        run: mvn -B -f plugin/pom.xml package -DskipTests
+
       - name: Build packages
         run: scripts/build-packages.sh "${{ steps.tag.outputs.version }}"
 
@@ -52,7 +74,7 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" \
             --title "${GITHUB_REF_NAME}" \
             --generate-notes \
-            dist/*.deb dist/*.rpm
+            dist/*.deb dist/*.rpm plugin/target/vuln-analyzer-grype.jar
 
       - name: Log in to GHCR
         uses: docker/login-action@v3

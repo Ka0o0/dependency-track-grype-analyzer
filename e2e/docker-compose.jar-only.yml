@@ -12,7 +12,7 @@
 #   docker compose -f docker-compose.yml -f docker-compose.jar-only.yml up -d
 #
 # Requires plugin/target/vuln-analyzer-grype.jar (stable name, see
-# plugin/pom.xml finalName). Build it with:
+# plugin/pom.xml finalName). Download it from the latest release or build it:
 #   mvn -f plugin/pom.xml package
 services:
   apiserver:

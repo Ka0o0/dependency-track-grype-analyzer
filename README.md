@@ -26,10 +26,185 @@ The server keeps one Grype vulnerability DB and matcher set in memory, allows co
 
 The plugin converts analyzable components to minimal package records, calls `POST /v1/scans`, and maps the response to a CycloneDX VDR document. Dependency-Track reconciles that VDR into normal findings, attributed to the `grype` analyzer.
 
-## Quickstart (Docker Compose)
+## Installation
+
+Installing this analyzer consists of two independent parts:
+
+1. **Grype server** — the scan service. Install it either as a native RPM/DEB service or as a Docker container.
+2. **Dependency-Track plugin** — the `vuln-analyzer-grype` extension. Install it into the DT apiserver either by baking the JAR into a Compose-built image or by mounting it into `lib-external/`.
+
+The server does not need to run on the same host as Dependency-Track; it only needs to be reachable at the URL configured in the plugin.
+
+### 1. Install the Grype server
+
+GitHub releases contain RPM and DEB packages for amd64 and the plugin JAR; the server image is published on GHCR. Choose one deployment method for the server.
+
+#### Native packages (RPM / DEB)
+
+**RPM (RHEL / Fedora / Rocky)**
+
+Download `grype-server_<version>_amd64.rpm` from a release, then:
 
 ```sh
-mvn -f plugin/pom.xml package    # builds plugin/target/vuln-analyzer-grype.jar
+sudo dnf install ./grype-server_1.2.3_amd64.rpm   # or: yum localinstall
+sudo systemctl enable --now grype-server
+```
+
+Configure via `/etc/sysconfig/grype-server`, then `sudo systemctl restart grype-server`.
+
+**DEB (Debian / Ubuntu)**
+
+Download `grype-server_<version>_amd64.deb` from a release, then:
+
+```sh
+sudo apt install ./grype-server_1.2.3_amd64.deb   # or: dpkg -i
+sudo systemctl enable --now grype-server
+```
+
+Configure via `/etc/default/grype-server`, then `sudo systemctl restart grype-server`.
+
+**systemd unit and service user**
+
+Both packages install `/usr/lib/systemd/system/grype-server.service`: a simple service running as the dedicated `grype-server` system user (created by the post-install script, no login shell), with `Restart=on-failure` and hardening (`NoNewPrivileges`, `ProtectSystem=strict` with `ReadWritePaths=/var/lib/grype-db`, `PrivateTmp`). The vulnerability DB lives in `/var/lib/grype-db`, owned by that user. The environment file is shipped as a conffile (`%config(noreplace)` on RPM), so package upgrades keep local edits.
+
+#### Docker image
+
+Images are published to `ghcr.io/ka0o0/dependency-track-grype-analyzer`:
+
+- `latest` — most recent tagged release
+- `1.2.3` — a specific release (tag `v1.2.3`)
+- `dev` — built from `main` on every push
+
+The image is scratch-based: it contains only the static server binary, the healthcheck binary, and CA certificates, runs as non-root UID 65532, and mounts `/var/lib/grype-db` as a volume.
+
+```sh
+docker run -d --name grype-server \
+  -p 8080:8080 \
+  -v grype-db:/var/lib/grype-db \
+  -e GRYPE_SERVER_TOKEN='shared-secret' \
+  ghcr.io/ka0o0/dependency-track-grype-analyzer:latest
+```
+
+### 2. Install the plugin in Dependency-Track
+
+The plugin is a single JAR named `vuln-analyzer-grype.jar`. Download it from the [latest release](https://github.com/Ka0o0/dependency-track-grype-analyzer/releases/latest):
+
+```sh
+mkdir -p plugin/target
+curl -fL -o plugin/target/vuln-analyzer-grype.jar \
+  https://github.com/Ka0o0/dependency-track-grype-analyzer/releases/latest/download/vuln-analyzer-grype.jar
+```
+
+To pin a specific release, replace `latest` with `download/v<version>` in the URL, for example `.../releases/download/v1.0.0/vuln-analyzer-grype.jar`.
+
+Building from source is optional:
+
+```sh
+# Required once if the DT 5.2.3-SNAPSHOT API artifacts are not in ~/.m2:
+mvn -f /path/to/dependency-track/pom.xml install \
+  -pl vuln-analysis/api,plugin/api,plugin/testing -am -DskipTests
+
+mvn -f plugin/pom.xml package
+# produces plugin/target/vuln-analyzer-grype.jar
+```
+
+Both options below put the JAR in `/opt/owasp/dependency-track/lib-external/`, which the official apiserver image already includes on its classpath.
+
+#### Option A: Bake the JAR into the apiserver image (Docker Compose build)
+
+Use this when your DT deployment builds the apiserver image from Compose. An inline Dockerfile can extend the official image and copy the JAR in:
+
+```yaml
+services:
+  apiserver:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM dependencytrack/apiserver:5.2.2
+        COPY plugin/target/vuln-analyzer-grype.jar \
+          /opt/owasp/dependency-track/lib-external/vuln-analyzer-grype.jar
+    # ... your existing postgres/env configuration ...
+```
+
+Rebuild and restart the apiserver:
+
+```sh
+docker compose up -d --build apiserver
+```
+
+If your Compose version does not support `dockerfile_inline`, put the same two Dockerfile lines in `Dockerfile.apiserver` and use `dockerfile: Dockerfile.apiserver` instead. Adjust `context` and the `COPY` source path if your checkout is not the Compose project root.
+
+#### Option B: Mount the JAR into `lib-external/` (Docker Compose volume)
+
+Use this when you run the stock apiserver image and do not want to rebuild it:
+
+```yaml
+services:
+  apiserver:
+    image: dependencytrack/apiserver:5.2.2
+    # ... your existing postgres/env configuration ...
+    volumes:
+      - ./plugin/target/vuln-analyzer-grype.jar:/opt/owasp/dependency-track/lib-external/vuln-analyzer-grype.jar:ro
+```
+
+Recreate the apiserver so the new classpath entry is picked up:
+
+```sh
+docker compose up -d --force-recreate apiserver
+```
+
+This repository's `e2e/docker-compose.jar-only.yml` applies exactly this override:
+
+```sh
+# After downloading plugin/target/vuln-analyzer-grype.jar as shown above:
+docker compose -f e2e/docker-compose.yml -f e2e/docker-compose.jar-only.yml up -d --build
+```
+
+#### Fallback: mount the whole `plugin-lib/` directory
+
+If a DT image's `lib/` does not provide compatible versions of the plugin's runtime dependencies (Jackson, packageurl-java, protobuf, jspecify, slf4j-api), bundle them next to the JAR and mount the whole directory:
+
+```sh
+# Maven and the DT snapshot artifacts are still needed to resolve dependencies.
+mvn -f plugin/pom.xml dependency:copy-dependencies \
+  -DincludeScope=runtime -DoutputDirectory=e2e/build/plugin-lib
+cp plugin/target/vuln-analyzer-grype.jar e2e/build/plugin-lib/
+```
+
+```yaml
+    volumes:
+      - ./plugin-lib:/opt/owasp/dependency-track/lib-external:ro
+```
+
+`lib-external/` is loaded **after** `lib/` on the entrypoint classpath, so bundled jars cannot shadow the image's own versions; they only fill gaps.
+
+**Classpath note:** the official image launches with an explicit `-cp 'dependency-track-apiserver.jar:lib/*:lib-external/*'`, so a JAR in `lib-external/` is picked up automatically. If you launch with `java -jar dependency-track-apiserver.jar`, the manifest enumerates `lib/*.jar` individually; a newly copied JAR will not be on the classpath unless you add it to the manifest or use an explicit `-cp`. Prefer `lib-external/`.
+
+#### Enable the extension
+
+After the apiserver restarts, confirm the extension is visible and configure it:
+
+```sh
+export DT_URL=http://localhost:8080
+export DT_API_KEY='your-dt-api-key'
+
+curl -fsS -H "X-Api-Key: $DT_API_KEY" \
+  "$DT_URL/api/v2/extension-points/vuln-analyzer/extensions" | jq '.items[] | select(.name == "grype")'
+
+export GRYPE_API_URL=http://grype-server:8080
+./e2e/scripts/enable-analyzer.sh
+```
+
+`enable-analyzer.sh` enables the extension, stores the server URL, and can create a DT managed secret for `GRYPE_API_TOKEN`. See [Quickstart](#quickstart-docker-compose) for a complete local example.
+
+## Quickstart (Docker Compose)
+
+This runs the prepared stack using the volume-mount plugin option from [Installation](#2-install-the-plugin-in-dependency-track). Download the plugin JAR and start the services:
+
+```sh
+mkdir -p plugin/target
+curl -fL -o plugin/target/vuln-analyzer-grype.jar \
+  https://github.com/Ka0o0/dependency-track-grype-analyzer/releases/latest/download/vuln-analyzer-grype.jar
 docker compose -f e2e/docker-compose.yml -f e2e/docker-compose.jar-only.yml up -d --build
 ```
 
@@ -68,54 +243,6 @@ GRYPE_API_TOKEN='shared-secret' ./e2e/scripts/enable-analyzer.sh
 | `GRYPE_HEALTHCHECK_URL`    | derived from `GRYPE_SERVER_ADDR`                         | Optional base URL used only by the container healthcheck binary; `/v1/health` is appended. |
 
 The container runs as UID/GID 65532, exposes port 8080, mounts `/var/lib/grype-db` as a volume, and uses a small Go binary for `HEALTHCHECK` (no curl required). The healthcheck sends the configured bearer token when `GRYPE_SERVER_TOKEN` is set.
-
-## Installing the server
-
-Release artifacts are attached to [GitHub releases](https://github.com/Ka0o0/dependency-track-grype-analyzer/releases): RPM and DEB packages for amd64, plus a Docker image on GHCR.
-
-### Docker (GHCR)
-
-Images are published to `ghcr.io/ka0o0/dependency-track-grype-analyzer`:
-
-- `latest` — most recent tagged release
-- `1.2.3` — a specific release (tag `v1.2.3`)
-- `dev` — built from `main` on every push
-
-The image is scratch-based: it contains only the static server binary, the healthcheck binary, and CA certificates, runs as non-root UID 65532, and mounts `/var/lib/grype-db` as a volume.
-
-```sh
-docker run -d --name grype-server \
-  -p 8080:8080 \
-  -v grype-db:/var/lib/grype-db \
-  -e GRYPE_SERVER_TOKEN='shared-secret' \
-  ghcr.io/ka0o0/dependency-track-grype-analyzer:latest
-```
-
-### RPM (RHEL / Fedora / Rocky)
-
-Download `grype-server_<version>_amd64.rpm` from a release, then:
-
-```sh
-sudo dnf install ./grype-server_1.2.3_amd64.rpm   # or: yum localinstall
-sudo systemctl enable --now grype-server
-```
-
-Configure via `/etc/sysconfig/grype-server`, then `sudo systemctl restart grype-server`.
-
-### DEB (Debian / Ubuntu)
-
-Download `grype-server_<version>_amd64.deb` from a release, then:
-
-```sh
-sudo apt install ./grype-server_1.2.3_amd64.deb   # or: dpkg -i
-sudo systemctl enable --now grype-server
-```
-
-Configure via `/etc/default/grype-server`, then `sudo systemctl restart grype-server`.
-
-### systemd unit and service user
-
-Both packages install `/usr/lib/systemd/system/grype-server.service`: a simple service running as the dedicated `grype-server` system user (created by the post-install script, no login shell), with `Restart=on-failure` and hardening (`NoNewPrivileges`, `ProtectSystem=strict` with `ReadWritePaths=/var/lib/grype-db`, `PrivateTmp`). The vulnerability DB lives in `/var/lib/grype-db`, owned by that user. The environment file is shipped as a conffile (`%config(noreplace)` on RPM), so package upgrades keep local edits.
 
 ## API contract
 
@@ -215,64 +342,6 @@ Reproduce a row:
 ```
 
 For untested or future versions, jar-only may fail if the image's own `lib/` lacks a compatible Jackson, protobuf, packageurl-java, jspecify, or slf4j-api. In that case re-test with the plugin-lib fallback (`./e2e/scripts/test-compatibility.sh <tag> plugin-lib`) and record the required method here.
-
-## Installing the plugin in an existing Dependency-Track instance
-
-### Simplest: mount the plugin jar alone into `lib-external/`
-
-Prerequisites: Java 25, Maven 3.9+, and the DT 5.2.3-SNAPSHOT API artifacts in the local Maven repository.
-
-```sh
-mvn -f /path/to/dependency-track/pom.xml install \
-  -pl vuln-analysis/api,plugin/api,plugin/testing -am -DskipTests
-
-mvn -f plugin/pom.xml package
-# produces plugin/target/vuln-analyzer-grype.jar (stable name, no version suffix)
-```
-
-The official apiserver image's own `lib/` already ships Jackson, packageurl-java, protobuf (+util), jspecify, and slf4j-api — the same libraries the plugin uses — so for the versions in the compatibility matrix above the plugin jar alone is sufficient. Mount it into the image's `lib-external/` directory (the entrypoint already launches with `-cp 'dependency-track-apiserver.jar:lib/*:lib-external/*'`, so no entrypoint override is needed):
-
-```yaml
-services:
-  apiserver:
-    image: "dependencytrack/apiserver:5.2.2"
-    # ... your existing postgres/env configuration ...
-    volumes:
-      - /path/to/plugin/target/vuln-analyzer-grype.jar:/opt/owasp/dependency-track/lib-external/vuln-analyzer-grype.jar:ro
-```
-
-In this repository's e2e stack, `e2e/docker-compose.jar-only.yml` does exactly this:
-
-```sh
-mvn -f plugin/pom.xml package
-docker compose -f e2e/docker-compose.yml -f e2e/docker-compose.jar-only.yml up -d --build
-```
-
-Restart the apiserver (`docker compose up -d --force-recreate apiserver`), then confirm the extension is visible:
-
-```sh
-curl -fsS -H "X-Api-Key: $DT_API_KEY" \
-  "$DT_URL/api/v2/extension-points/vuln-analyzer/extensions" | jq '.items[] | select(.name == "grype")'
-```
-
-### Fallback: mount the whole `plugin-lib/` directory
-
-If a Dependency-Track image's `lib/` does not provide a compatible version of one of the plugin's runtime dependencies (Jackson, packageurl-java, protobuf, jspecify, slf4j-api), bundle them next to the plugin jar and mount the whole directory:
-
-```sh
-mvn -f plugin/pom.xml package dependency:copy-dependencies \
-  -DincludeScope=runtime -DoutputDirectory=e2e/build/plugin-lib
-cp plugin/target/vuln-analyzer-grype.jar e2e/build/plugin-lib/
-```
-
-```yaml
-    volumes:
-      - ./plugin-lib:/opt/owasp/dependency-track/lib-external:ro
-```
-
-`lib-external/` is loaded **after** `lib/` on the entrypoint classpath, so jars bundled in `plugin-lib/` cannot shadow the image's own versions of the same libraries — they only fill gaps.
-
-**Classpath note:** the official image launches with an explicit `-cp 'dependency-track-apiserver.jar:lib/*:lib-external/*'`, so a jar placed in `lib-external/` is picked up automatically. If you launch via `java -jar dependency-track-apiserver.jar`, the jar manifest enumerates `lib/*.jar` individually as generated at build time; a newly copied jar will not be on the classpath unless you add it to the manifest or launch with an explicit `-cp`. Prefer the explicit `-cp` form or `lib-external/`.
 
 ## Security notes
 
