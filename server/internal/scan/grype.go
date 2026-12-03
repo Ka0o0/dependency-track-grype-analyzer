@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -187,6 +188,9 @@ func synthesizePackages(req Request) ([]grypePkg.Package, map[grypePkg.ID]string
 				},
 			}
 		}
+		if pkgType == syftPkg.RpmPkg {
+			sp.Metadata = rpmMetadataFromPURL(purl)
+		}
 		if strings.TrimSpace(p.CPE) != "" {
 			declared, err := cpe.New(p.CPE, cpe.DeclaredSource)
 			if err != nil {
@@ -261,6 +265,25 @@ func packageType(requestedType, purl string) syftPkg.Type {
 	return syftPkg.TypeFromPURL(purl)
 }
 
+func rpmMetadataFromPURL(purl packageurl.PackageURL) syftPkg.RpmDBEntry {
+	metadata := syftPkg.RpmDBEntry{}
+	for _, q := range purl.Qualifiers {
+		switch q.Key {
+		case syftPkg.PURLQualifierEpoch:
+			if epoch, err := strconv.Atoi(q.Value); err == nil {
+				metadata.Epoch = &epoch
+			}
+		case syftPkg.PURLQualifierArch:
+			metadata.Arch = q.Value
+		case syftPkg.PURLQualifierUpstream:
+			if strings.HasSuffix(q.Value, ".src.rpm") {
+				metadata.SourceRpm = q.Value
+			}
+		}
+	}
+	return metadata
+}
+
 func applyPURLDetails(p *grypePkg.Package, req Package) {
 	purl, err := packageurl.FromString(req.PURL)
 	if err != nil {
@@ -274,7 +297,10 @@ func applyPURLDetails(p *grypePkg.Package, req Package) {
 				p.Distro = distro.NewFromNameVersion(name, version)
 			}
 		case syftPkg.PURLQualifierUpstream:
-			addUpstream(p, q.Value)
+			// RPM source RPMs are converted to upstream packages by grypePkg.FromPackages.
+			if p.Type != syftPkg.RpmPkg || !strings.HasSuffix(q.Value, ".src.rpm") {
+				addUpstream(p, q.Value)
+			}
 		}
 	}
 }

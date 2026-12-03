@@ -145,6 +145,8 @@ Request:
 
 `purl` is required for every package. All other package fields are optional; `name`, `version`, and package type are derived from the PURL when omitted. `type` carries the **PURL type** (for example `maven`, `npm`, `deb`, `apk`, `rpm`, `golang`, `pypi`, `gem`, `cargo`, `nuget`, `composer`, `cocoapods`, `swift`, `conan`, `hex`, `pub`) and is mapped directly to the corresponding syft package type. `name` is the PURL name without its namespace. CycloneDX component-type strings such as `library` are still accepted and fall back to the PURL type. If `os` is present, both `family` and `name` are required. `bomRef` is opaque and echoed back on each finding.
 
+For RPM PURLs, the `epoch` qualifier is preserved as RPM metadata so Grype's RPM matcher applies it, and a source-RPM `upstream` qualifier such as `kernel-7.3.3-300.fc45.src.rpm` is parsed into the upstream package `kernel@7.3.3-300.fc45`. This keeps matching equivalent to scanning the original Syft SBOM.
+
 Supported optional properties:
 
 - `aquasecurity:trivy:SrcName` / `aquasecurity:trivy:SrcVersion` — mapped to a Grype upstream package.

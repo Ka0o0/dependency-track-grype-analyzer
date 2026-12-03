@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"testing"
 
 	grypePkg "github.com/anchore/grype/grype/pkg"
@@ -98,6 +100,91 @@ func TestSynthesizePackagesGolden(t *testing.T) {
 		t.Errorf("synthesis snapshot mismatch (-got +want):\n%s\n--- want ---\n%s", got, want)
 	}
 }
+
+func TestSynthesizePackagesRpmMetadata(t *testing.T) {
+	tests := []struct {
+		name          string
+		purl          string
+		wantEpoch     *int
+		wantUpstreams []grypePkg.UpstreamPackage
+	}{
+		{
+			name:      "DT source RPM qualifier",
+			purl:      "pkg:rpm/fedora/kernel-core@7.3.3-300.fc45?arch=x86_64&distro=fedora-45&epoch=1&upstream=kernel-7.3.3-300.fc45.src.rpm",
+			wantEpoch: intPtr(1),
+			wantUpstreams: []grypePkg.UpstreamPackage{
+				{Name: "kernel", Version: "7.3.3-300.fc45"},
+			},
+		},
+		{
+			name:      "name-at-version upstream qualifier",
+			purl:      "pkg:rpm/fedora/kernel-core@7.3.3-300.fc45?arch=x86_64&distro=fedora-45&epoch=1&upstream=kernel@7.3.3-300.fc45",
+			wantEpoch: intPtr(1),
+			wantUpstreams: []grypePkg.UpstreamPackage{
+				{Name: "kernel", Version: "7.3.3-300.fc45"},
+			},
+		},
+		{
+			name:          "invalid epoch is ignored",
+			purl:          "pkg:rpm/fedora/kernel-core@7.3.3-300.fc45?arch=x86_64&distro=fedora-45&epoch=invalid&upstream=kernel-7.3.3-300.fc45.src.rpm",
+			wantEpoch:     nil,
+			wantUpstreams: []grypePkg.UpstreamPackage{{Name: "kernel", Version: "7.3.3-300.fc45"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := Request{Packages: []Package{{
+				BomRef:  "rpm-ref",
+				PURL:    tt.purl,
+				Name:    "kernel-core",
+				Version: "7.3.3-300.fc45",
+				Type:    "rpm",
+			}}}
+
+			pkgs, bomRefs, err := synthesizePackages(req)
+			if err != nil {
+				t.Fatalf("synthesizePackages() error = %v", err)
+			}
+			if len(pkgs) != 1 {
+				t.Fatalf("synthesizePackages() returned %d packages, want 1", len(pkgs))
+			}
+
+			p := pkgs[0]
+			if got := bomRefs[p.ID]; got != "rpm-ref" {
+				t.Errorf("bomRef = %q, want %q", got, "rpm-ref")
+			}
+			if p.Version != "7.3.3-300.fc45" {
+				t.Errorf("version = %q, want %q (epoch is applied by the RPM matcher)", p.Version, "7.3.3-300.fc45")
+			}
+
+			metadata, ok := p.Metadata.(grypePkg.RpmMetadata)
+			if !ok {
+				t.Fatalf("metadata type = %T, want grype/pkg.RpmMetadata", p.Metadata)
+			}
+			if tt.wantEpoch == nil {
+				if metadata.Epoch != nil {
+					t.Errorf("epoch = %d, want nil", *metadata.Epoch)
+				}
+			} else if metadata.Epoch == nil || *metadata.Epoch != *tt.wantEpoch {
+				t.Errorf("epoch = %v, want %d", metadata.Epoch, *tt.wantEpoch)
+			}
+
+			for _, want := range tt.wantUpstreams {
+				if !slices.Contains(p.Upstreams, want) {
+					t.Errorf("upstreams = %+v, want to contain %+v", p.Upstreams, want)
+				}
+			}
+			for _, upstream := range p.Upstreams {
+				if strings.HasSuffix(upstream.Name, ".src.rpm") {
+					t.Errorf("upstream name %q was not parsed into name@version", upstream.Name)
+				}
+			}
+		})
+	}
+}
+
+func intPtr(v int) *int { return &v }
 
 func snapshotPackage(p grypePkg.Package, bomRef string) packageSnapshot {
 	s := packageSnapshot{
