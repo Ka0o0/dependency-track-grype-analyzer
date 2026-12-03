@@ -28,18 +28,19 @@ The plugin converts analyzable components to minimal package records, calls `POS
 
 ## Quickstart (Docker Compose)
 
-The compose stack uses the official `dependencytrack/apiserver:5-snapshot` image from Docker Hub. No `5.2.3` apiserver tag exists; override with `DT_APISERVER_VERSION` if you build your own image. The plugin jar and its runtime dependencies are mounted into the image's `lib-external/` directory, which is already on the entrypoint classpath.
-
 ```sh
-make e2e-plugin-lib          # build plugin jar + runtime deps into e2e/build/plugin-lib
-make e2e-up                  # docker compose up -d --build
+mvn -f plugin/pom.xml package    # builds plugin/target/vuln-analyzer-grype.jar
+docker compose -f e2e/docker-compose.yml -f e2e/docker-compose.jar-only.yml up -d --build
 ```
 
-The first Grype DB download takes roughly 2–3 minutes. On first start, Dependency-Track seeds an `admin` user with password `admin` and forces a password change. Log in at <http://localhost:8080>, create an API key for the Administrators team, then:
+The first Grype DB download takes roughly 2–3 minutes. Once the apiserver is healthy, bootstrap an API key — the script logs in with the seeded `admin`/`admin` credentials, force-changes the password (DT requires this), and creates an API key for the Administrators team:
 
 ```sh
+DT_URL=http://localhost:8080 ./e2e/scripts/bootstrap-api-key.sh
+# writes e2e/build/dt-api-key and e2e/build/dt-admin-password (both gitignored)
+
 export DT_URL=http://localhost:8080
-export DT_API_KEY='your-dt-api-key'
+export DT_API_KEY="$(cat e2e/build/dt-api-key)"
 
 ./e2e/scripts/enable-analyzer.sh   # configure + test the extension
 ./e2e/scripts/smoke-test.sh        # upload log4j-core 2.14.1 BOM and check findings
@@ -48,23 +49,23 @@ export DT_API_KEY='your-dt-api-key'
 To protect the Grype API with a bearer token:
 
 ```sh
-GRYPE_SERVER_TOKEN='shared-secret' make e2e-up
+GRYPE_SERVER_TOKEN='shared-secret' docker compose -f e2e/docker-compose.yml -f e2e/docker-compose.jar-only.yml up -d --build
 GRYPE_API_TOKEN='shared-secret' ./e2e/scripts/enable-analyzer.sh
 ```
 
-`enable-analyzer.sh` stores the clear-text token as a Dependency-Track managed secret and puts the secret *name* in the extension config. Tear the stack down with `make e2e-down` (removes volumes).
+`enable-analyzer.sh` stores the clear-text token as a Dependency-Track managed secret and puts the secret *name* in the extension config. Tear the stack down with `docker compose -f e2e/docker-compose.yml -f e2e/docker-compose.jar-only.yml down -v` (removes volumes).
 
 ## Server configuration
 
-| Environment variable | Default | Description |
-|---|---|---|
-| `GRYPE_SERVER_ADDR` | `:8080` | HTTP listen address. |
-| `GRYPE_SERVER_TOKEN` | unset | Optional bearer token. When set, every request must send `Authorization: Bearer <token>`. |
-| `GRYPE_DB_DIR` | `/var/lib/grype-db` if it exists, otherwise `./grype-db` | Root directory for the Grype DB. |
-| `GRYPE_DB_AUTO_UPDATE` | `true` | Download the DB on startup and refresh it in the background. |
-| `GRYPE_DB_UPDATE_INTERVAL` | `24h` | Background refresh interval, with up to 10% jitter. Must be positive. |
-| `GRYPE_DB_MAX_BUILT_AGE` | `720h` (30d) | Maximum accepted DB built age. Must be positive. |
-| `GRYPE_HEALTHCHECK_URL` | derived from `GRYPE_SERVER_ADDR` | Optional base URL used only by the container healthcheck binary; `/v1/health` is appended. |
+| Environment variable       | Default                                                  | Description                                                                                |
+|----------------------------|----------------------------------------------------------|--------------------------------------------------------------------------------------------|
+| `GRYPE_SERVER_ADDR`        | `:8080`                                                  | HTTP listen address.                                                                       |
+| `GRYPE_SERVER_TOKEN`       | unset                                                    | Optional bearer token. When set, every request must send `Authorization: Bearer <token>`.  |
+| `GRYPE_DB_DIR`             | `/var/lib/grype-db` if it exists, otherwise `./grype-db` | Root directory for the Grype DB.                                                           |
+| `GRYPE_DB_AUTO_UPDATE`     | `true`                                                   | Download the DB on startup and refresh it in the background.                               |
+| `GRYPE_DB_UPDATE_INTERVAL` | `24h`                                                    | Background refresh interval, with up to 10% jitter. Must be positive.                      |
+| `GRYPE_DB_MAX_BUILT_AGE`   | `720h` (30d)                                             | Maximum accepted DB built age. Must be positive.                                           |
+| `GRYPE_HEALTHCHECK_URL`    | derived from `GRYPE_SERVER_ADDR`                         | Optional base URL used only by the container healthcheck binary; `/v1/health` is appended. |
 
 The container runs as UID/GID 65532, exposes port 8080, mounts `/var/lib/grype-db` as a volume, and uses a small Go binary for `HEALTHCHECK` (no curl required). The healthcheck sends the configured bearer token when `GRYPE_SERVER_TOKEN` is set.
 
@@ -146,9 +147,28 @@ Both return the same shape; `/v1/db/status` is intended for detailed monitoring.
 
 `health` returns HTTP 200 while the process is alive; inspect `db.valid` for DB readiness. The container healthcheck treats `db.valid: false` as unhealthy.
 
+## Compatibility
+
+Verified with `e2e/scripts/test-compatibility.sh <tag> jar-only`: a fresh stack per run (postgres + apiserver data wiped, Grype DB volume preserved), the single plugin jar mounted into `lib-external/`, the extension enabled via the REST API, and a log4j-core 2.14.1 BOM scanned with the `GHSA-jfh8-c2jp-5v3q` finding attributed to the `grype` analyzer.
+
+| DependencyTrack | Tested     | Working | Method   |
+|-----------------|------------|---------|----------|
+| 5.2.2 (release) | 2026-12-03 | Yes     | jar-only |
+| 5-snapshot      | 2026-12-03 | Yes     | jar-only |
+| 5.2-snapshot    | 2026-12-03 | Yes     | jar-only |
+
+Reproduce a row:
+
+```sh
+./e2e/scripts/test-compatibility.sh 5.2.2 jar-only
+# prints "=== RESULT: PASS (Dependency-Track 5.2.2, mode: jar-only) ==="
+```
+
+For untested or future versions, jar-only may fail if the image's own `lib/` lacks a compatible Jackson, protobuf, packageurl-java, jspecify, or slf4j-api. In that case re-test with the plugin-lib fallback (`./e2e/scripts/test-compatibility.sh <tag> plugin-lib`) and record the required method here.
+
 ## Installing the plugin in an existing Dependency-Track instance
 
-### Installing into a Docker Compose-based Dependency-Track deployment
+### Simplest: mount the plugin jar alone into `lib-external/`
 
 Prerequisites: Java 25, Maven 3.9+, and the DT 5.2.3-SNAPSHOT API artifacts in the local Maven repository.
 
@@ -156,22 +176,26 @@ Prerequisites: Java 25, Maven 3.9+, and the DT 5.2.3-SNAPSHOT API artifacts in t
 mvn -f /path/to/dependency-track/pom.xml install \
   -pl vuln-analysis/api,plugin/api,plugin/testing -am -DskipTests
 
-mvn -f plugin/pom.xml package dependency:copy-dependencies \
-  -DincludeScope=runtime -DoutputDirectory=e2e/build/plugin-lib
-cp plugin/target/vuln-analyzer-grype-*.jar e2e/build/plugin-lib/
+mvn -f plugin/pom.xml package
+# produces plugin/target/vuln-analyzer-grype.jar (stable name, no version suffix)
 ```
 
-The plugin jar alone is not enough: Jackson, packageurl-java, protobuf, jspecify, and slf4j-api are runtime dependencies. That is why the whole `plugin-lib/` directory is mounted, not just the jar.
-
-Then mount that directory into the official `dependencytrack/apiserver` (v5) image's `lib-external/` directory. The image keeps the application at `/opt/owasp/dependency-track` and its entrypoint already launches with `-cp 'dependency-track-apiserver.jar:lib/*:lib-external/*'`, so no entrypoint override is needed:
+The official apiserver image's own `lib/` already ships Jackson, packageurl-java, protobuf (+util), jspecify, and slf4j-api — the same libraries the plugin uses — so for the versions in the compatibility matrix above the plugin jar alone is sufficient. Mount it into the image's `lib-external/` directory (the entrypoint already launches with `-cp 'dependency-track-apiserver.jar:lib/*:lib-external/*'`, so no entrypoint override is needed):
 
 ```yaml
 services:
   apiserver:
-    image: "dependencytrack/apiserver:5-snapshot"
+    image: "dependencytrack/apiserver:5.2.2"
     # ... your existing postgres/env configuration ...
     volumes:
-      - ./plugin-lib:/opt/owasp/dependency-track/lib-external:ro
+      - /path/to/plugin/target/vuln-analyzer-grype.jar:/opt/owasp/dependency-track/lib-external/vuln-analyzer-grype.jar:ro
+```
+
+In this repository's e2e stack, `e2e/docker-compose.jar-only.yml` does exactly this:
+
+```sh
+mvn -f plugin/pom.xml package
+docker compose -f e2e/docker-compose.yml -f e2e/docker-compose.jar-only.yml up -d --build
 ```
 
 Restart the apiserver (`docker compose up -d --force-recreate apiserver`), then confirm the extension is visible:
@@ -181,28 +205,24 @@ curl -fsS -H "X-Api-Key: $DT_API_KEY" \
   "$DT_URL/api/v2/extension-points/vuln-analyzer/extensions" | jq '.items[] | select(.name == "grype")'
 ```
 
-**Classpath note:** the official image launches with an explicit `-cp 'dependency-track-apiserver.jar:lib/*:lib-external/*'`, so a jar placed in `lib-external/` is picked up automatically. If you launch via `java -jar dependency-track-apiserver.jar`, the jar manifest enumerates `lib/*.jar` individually as generated at build time; a newly copied jar will not be on the classpath unless you add it to the manifest or launch with an explicit `-cp`. Prefer the explicit `-cp` form or `lib-external/`.
+### Fallback: mount the whole `plugin-lib/` directory
 
-### Enabling via the extensions REST API
-
-The config schema marks `apiToken` as `x-secret-ref`, so its value must be the **name of a DT managed secret**, not the token itself.
+If a Dependency-Track image's `lib/` does not provide a compatible version of one of the plugin's runtime dependencies (Jackson, packageurl-java, protobuf, jspecify, slf4j-api), bundle them next to the plugin jar and mount the whole directory:
 
 ```sh
-# Only needed when the Grype server has GRYPE_SERVER_TOKEN set.
-curl -fsS -X POST "$DT_URL/api/v2/secrets" \
-  -H "X-Api-Key: $DT_API_KEY" -H 'Content-Type: application/json' \
-  -d '{"name":"GRYPE_API_TOKEN","description":"Grype scan server bearer token","value":"shared-secret"}'
-
-curl -fsS -X PUT "$DT_URL/api/v2/extension-points/vuln-analyzer/extensions/grype/config" \
-  -H "X-Api-Key: $DT_API_KEY" -H 'Content-Type: application/json' \
-  -d '{"config":{"enabled":true,"apiUrl":"http://grype-server:8080","apiToken":"GRYPE_API_TOKEN","ignoreUnfixed":false}}'
-
-curl -fsS -X POST "$DT_URL/api/v2/extension-points/vuln-analyzer/extensions/grype/test" \
-  -H "X-Api-Key: $DT_API_KEY" -H 'Content-Type: application/json' \
-  -d '{"config":{"enabled":true,"apiUrl":"http://grype-server:8080","apiToken":"GRYPE_API_TOKEN","ignoreUnfixed":false}}' | jq .
+mvn -f plugin/pom.xml package dependency:copy-dependencies \
+  -DincludeScope=runtime -DoutputDirectory=e2e/build/plugin-lib
+cp plugin/target/vuln-analyzer-grype.jar e2e/build/plugin-lib/
 ```
 
-Omit `apiToken` entirely when the server has no bearer token. `enable-analyzer.sh` performs these steps for you.
+```yaml
+    volumes:
+      - ./plugin-lib:/opt/owasp/dependency-track/lib-external:ro
+```
+
+`lib-external/` is loaded **after** `lib/` on the entrypoint classpath, so jars bundled in `plugin-lib/` cannot shadow the image's own versions of the same libraries — they only fill gaps.
+
+**Classpath note:** the official image launches with an explicit `-cp 'dependency-track-apiserver.jar:lib/*:lib-external/*'`, so a jar placed in `lib-external/` is picked up automatically. If you launch via `java -jar dependency-track-apiserver.jar`, the jar manifest enumerates `lib/*.jar` individually as generated at build time; a newly copied jar will not be on the classpath unless you add it to the manifest or launch with an explicit `-cp`. Prefer the explicit `-cp` form or `lib-external/`.
 
 ## Security notes
 
@@ -241,6 +261,7 @@ mvn -f plugin/pom.xml test                   # plugin tests only
 docker compose -f e2e/docker-compose.yml config   # validate compose file
 ./e2e/scripts/enable-analyzer.sh                  # configure extension
 ./e2e/scripts/smoke-test.sh                       # end-to-end finding check
+./e2e/scripts/test-compatibility.sh 5.2.2 jar-only  # compatibility matrix run
 ```
 
 CI (`.github/workflows/ci.yml`) runs the Go checks and the Java 25 plugin build. The plugin job clones Dependency-Track `5.2.x` to install the snapshot API artifacts before `mvn verify`.
