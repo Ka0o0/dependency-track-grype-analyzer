@@ -1,0 +1,31 @@
+[Unit]
+Description=Grype vulnerability analysis server for Dependency-Track
+Documentation=https://github.com/Ka0o0/dependency-track-grype-analyzer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=grype-server
+Group=grype-server
+EnvironmentFile=-/etc/default/grype-server
+ExecStart=/usr/bin/grype-server
+Restart=on-failure
+RestartSec=5s
+
+# Hardening: the server only needs to write its DB directory and bind its
+# listen socket.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/grype-db
+PrivateTmp=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

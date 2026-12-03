@@ -4,6 +4,7 @@ SERVER_DIR := server
 E2E_DIR := e2e
 
 .PHONY: all fmt fmt-check build vet test integration-test tidy docker-build run clean \
+	packages clean-dist \
 	e2e-plugin-lib e2e-up e2e-down e2e-enable e2e-smoke
 
 all: fmt-check build vet test
@@ -32,11 +33,19 @@ tidy:
 docker-build:
 	docker build -t dependency-track-grype-analyzer:local $(SERVER_DIR)
 
+# Version is derived from git tags by the script; pass one explicitly to override.
+packages:
+	./scripts/build-packages.sh
+
+clean-dist:
+	rm -rf dist
+
 run:
 	cd $(SERVER_DIR) && $(GO) run ./cmd/grype-server
 
 clean:
 	rm -f $(SERVER_DIR)/grype-server $(SERVER_DIR)/grype-healthcheck
+	rm -rf dist
 
 e2e-plugin-lib:
 	MVN=$(MVN) $(E2E_DIR)/scripts/build-plugin-lib.sh

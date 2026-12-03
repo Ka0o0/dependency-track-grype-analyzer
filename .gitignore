@@ -14,6 +14,9 @@ grype-db*/
 # e2e generated plugin classpath directory
 /e2e/build/
 
+# Package build output (scripts/build-packages.sh)
+/dist/
+
 # Editor/OS files
 .DS_Store
 *.swp

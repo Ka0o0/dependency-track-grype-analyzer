@@ -1,0 +1,76 @@
+# nfpm packaging for grype-server: one config, both rpm and deb targets.
+#
+# The version is injected via the VERSION environment variable by
+# scripts/build-packages.sh (derived from git tags). RPM versions cannot
+# contain '-', so the script passes a sanitized variant for the rpm target.
+#
+# Build from this directory:
+#   VERSION=1.2.3 nfpm package -f nfpm.yaml -p deb -t ../../dist/out.deb
+name: grype-server
+arch: amd64
+platform: linux
+version: ${VERSION}
+version_schema: none
+section: net
+priority: optional
+maintainer: Ka0o0 <https://github.com/Ka0o0>
+description: |
+  Grype vulnerability analysis server for Dependency-Track 5.x.
+  Embeds the Grype engine and vulnerability database, exposes a small HTTP
+  scan API, and keeps the database fresh in the background.
+license: Apache-2.0
+homepage: https://github.com/Ka0o0/dependency-track-grype-analyzer
+
+contents:
+  - src: ../../dist/grype-server
+    dst: /usr/bin/grype-server
+  - src: ../../dist/grype-healthcheck
+    dst: /usr/bin/grype-healthcheck
+
+  # systemd unit; the EnvironmentFile path differs between distro families.
+  - src: grype-server.service
+    dst: /usr/lib/systemd/system/grype-server.service
+    packager: deb
+  - src: grype-server-rpm.service
+    dst: /usr/lib/systemd/system/grype-server.service
+    packager: rpm
+
+  # Environment defaults file; conffile so upgrades keep local edits
+  # (%config(noreplace) on rpm).
+  - src: grype-server.env
+    dst: /etc/default/grype-server
+    type: config|noreplace
+    packager: deb
+  - src: grype-server.env
+    dst: /etc/sysconfig/grype-server
+    type: config|noreplace
+    packager: rpm
+
+  # Data directory owned by the package; the post-install script chowns it
+  # to the dedicated service user.
+  - dst: /var/lib/grype-db
+    type: dir
+    file_info:
+      mode: 0750
+
+  - src: ../../LICENSE
+    dst: /usr/share/licenses/grype-server/LICENSE
+    type: license
+  # nfpm's 'license' type is RPM-only; deb gets the Debian-conventional path.
+  - src: ../../LICENSE
+    dst: /usr/share/doc/grype-server/copyright
+    packager: deb
+  - src: README.md
+    dst: /usr/share/doc/grype-server/README.md
+    file_info:
+      mode: 0644
+
+overrides:
+  deb:
+    scripts:
+      postinstall: ./scripts/postinstall-deb.sh
+      postremove: ./scripts/postrm-deb.sh
+  rpm:
+    scripts:
+      postinstall: ./scripts/postinstall-rpm.sh
+      postremove: ./scripts/postuninstall-rpm.sh
