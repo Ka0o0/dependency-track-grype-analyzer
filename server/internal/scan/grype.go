@@ -25,9 +25,13 @@ import (
 
 const (
 	appName                  = "grype-server"
-	appVersion               = "1.0.0"
 	defaultUpdateCheckPeriod = 2 * time.Hour
 )
+
+// appVersion identifies this build to the Grype DB distribution service.
+// Release builds override it via -ldflags "-X <pkg>.appVersion=<version>";
+// the default only applies to un-stamped builds (go run, plain go build).
+var appVersion = "dev"
 
 type grypeLoader struct{}
 

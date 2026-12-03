@@ -1,12 +1,16 @@
 FROM golang:1.27-alpine AS builder
 
+# VERSION is stamped into the grype DB client identification; "dev" for
+# un-stamped local builds.
+ARG VERSION=dev
+
 RUN apk add --no-cache ca-certificates
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/grype-server ./cmd/grype-server \
- && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/grype-healthcheck ./cmd/grype-healthcheck \
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X github.com/dependencytrack/grype-analyzer/server/internal/scan.appVersion=${VERSION}" -o /out/grype-server ./cmd/grype-server \
+ && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X github.com/dependencytrack/grype-analyzer/server/internal/scan.appVersion=${VERSION}" -o /out/grype-healthcheck ./cmd/grype-healthcheck \
  && mkdir -p /out/tmp && chmod 1777 /out/tmp
 
 FROM scratch
