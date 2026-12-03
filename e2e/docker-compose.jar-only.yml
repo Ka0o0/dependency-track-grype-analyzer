@@ -1,0 +1,21 @@
+# Compose override that mounts ONLY the plugin jar into the apiserver's
+# lib-external/ directory, instead of the whole plugin-lib/ directory with
+# bundled dependency jars.
+#
+# Works when the apiserver image's own lib/ already provides the plugin's
+# runtime dependencies (Jackson, packageurl-java, protobuf, jspecify,
+# slf4j-api) at compatible versions — verified for the versions listed in the
+# README compatibility matrix. lib-external is loaded AFTER lib on the
+# entrypoint classpath, so the jar cannot shadow the image's own libraries.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.jar-only.yml up -d
+#
+# Requires plugin/target/vuln-analyzer-grype.jar (stable name, see
+# plugin/pom.xml finalName). Build it with:
+#   mvn -f plugin/pom.xml package
+services:
+  apiserver:
+    volumes: !override
+      - apiserver-data:/data
+      - ../plugin/target/vuln-analyzer-grype.jar:/opt/owasp/dependency-track/lib-external/vuln-analyzer-grype.jar:ro

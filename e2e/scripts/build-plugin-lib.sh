@@ -23,6 +23,6 @@ mkdir -p "$OUT"
   -DincludeScope=runtime \
   -DoutputDirectory="$OUT"
 
-cp "$ROOT"/plugin/target/vuln-analyzer-grype-*.jar "$OUT"/
+cp "$ROOT"/plugin/target/vuln-analyzer-grype.jar "$OUT"/
 
 echo "Prepared $OUT"

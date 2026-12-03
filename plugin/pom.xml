@@ -152,6 +152,9 @@
     </dependencies>
 
     <build>
+        <!-- Stable jar name so installation docs and compose mounts do not
+             need to track the plugin version. -->
+        <finalName>vuln-analyzer-grype</finalName>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
