@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -16,7 +15,10 @@ import (
 	"github.com/anchore/grype/grype/distro"
 	"github.com/anchore/grype/grype/match"
 	"github.com/anchore/grype/grype/matcher"
+	"github.com/anchore/grype/grype/matcher/rpm"
+	"github.com/anchore/grype/grype/matcher/stock"
 	grypePkg "github.com/anchore/grype/grype/pkg"
+	"github.com/anchore/grype/grype/version"
 	"github.com/anchore/grype/grype/vulnerability"
 	"github.com/anchore/packageurl-go"
 	"github.com/anchore/syft/syft/artifact"
@@ -116,7 +118,10 @@ func NewScanner(provider Provider) (Scanner, error) {
 	}
 	return &grypeScanner{
 		provider: gp.Provider,
-		matchers: matcher.NewDefaultMatchers(matcher.Config{}),
+		matchers: matcher.NewDefaultMatchers(matcher.Config{
+			Stock: stock.MatcherConfig{UseCPEs: true},
+			Rpm:   rpm.MatcherConfig{MissingEpochStrategy: version.MissingEpochStrategyAuto},
+		}),
 	}, nil
 }
 
@@ -136,6 +141,7 @@ func (s *grypeScanner) Scan(ctx context.Context, req Request) (Response, error) 
 	var pkgContext grypePkg.Context
 	if req.OS != nil {
 		pkgContext.Distro = distro.NewFromNameVersion(req.OS.Family, req.OS.Name)
+		applyContextDistro(pkgs, pkgContext.Distro)
 	}
 
 	vm := grype.VulnerabilityMatcher{
@@ -158,6 +164,7 @@ func synthesizePackages(req Request) ([]grypePkg.Package, map[grypePkg.ID]string
 			return nil, nil, validationErrorf("packages[%d].purl is invalid: %v", i, err)
 		}
 
+		pkgType := packageType(p.Type, p.PURL)
 		name := p.Name
 		if name == "" {
 			name = purl.Name
@@ -166,7 +173,6 @@ func synthesizePackages(req Request) ([]grypePkg.Package, map[grypePkg.ID]string
 		if version == "" {
 			version = purl.Version
 		}
-		pkgType := packageType(p.Type, p.PURL)
 		language := syftPkg.LanguageFromPURL(p.PURL)
 		if language == syftPkg.UnknownLanguage {
 			language = syftPkg.LanguageByName(string(pkgType))
@@ -189,7 +195,7 @@ func synthesizePackages(req Request) ([]grypePkg.Package, map[grypePkg.ID]string
 			}
 		}
 		if pkgType == syftPkg.RpmPkg {
-			sp.Metadata = rpmMetadataFromPURL(purl)
+			sp.Metadata = rpmMetadata(p, purl)
 		}
 		if strings.TrimSpace(p.CPE) != "" {
 			declared, err := cpe.New(p.CPE, cpe.DeclaredSource)
@@ -204,7 +210,7 @@ func synthesizePackages(req Request) ([]grypePkg.Package, map[grypePkg.ID]string
 		syftPkgs = append(syftPkgs, sp)
 	}
 
-	synthesized := grypePkg.FromPackages(syftPkgs, nil, grypePkg.SynthesisConfig{GenerateMissingCPEs: true})
+	synthesized := grypePkg.FromPackages(syftPkgs, nil, grypePkg.SynthesisConfig{GenerateMissingCPEs: false})
 	if len(synthesized) != len(req.Packages) {
 		return nil, nil, fmt.Errorf("package synthesis returned %d packages for %d inputs", len(synthesized), len(req.Packages))
 	}
@@ -212,8 +218,7 @@ func synthesizePackages(req Request) ([]grypePkg.Package, map[grypePkg.ID]string
 	bomRefs := make(map[grypePkg.ID]string, len(synthesized))
 	out := make([]grypePkg.Package, 0, len(synthesized))
 	for i, p := range synthesized {
-		applyPURLDetails(p, req.Packages[i])
-		applyProperties(p, req.Packages[i].Properties)
+		applyExplicitDetails(p, req.Packages[i])
 		bomRefs[p.ID] = req.Packages[i].BomRef
 		out = append(out, *p)
 	}
@@ -265,78 +270,34 @@ func packageType(requestedType, purl string) syftPkg.Type {
 	return syftPkg.TypeFromPURL(purl)
 }
 
-func rpmMetadataFromPURL(purl packageurl.PackageURL) syftPkg.RpmDBEntry {
-	metadata := syftPkg.RpmDBEntry{}
+func rpmMetadata(p Package, purl packageurl.PackageURL) syftPkg.RpmDBEntry {
+	metadata := syftPkg.RpmDBEntry{Epoch: p.Epoch}
 	for _, q := range purl.Qualifiers {
-		switch q.Key {
-		case syftPkg.PURLQualifierEpoch:
-			if epoch, err := strconv.Atoi(q.Value); err == nil {
-				metadata.Epoch = &epoch
-			}
-		case syftPkg.PURLQualifierArch:
+		if q.Key == syftPkg.PURLQualifierArch {
 			metadata.Arch = q.Value
-		case syftPkg.PURLQualifierUpstream:
-			if strings.HasSuffix(q.Value, ".src.rpm") {
-				metadata.SourceRpm = q.Value
-			}
 		}
 	}
 	return metadata
 }
 
-func applyPURLDetails(p *grypePkg.Package, req Package) {
-	purl, err := packageurl.FromString(req.PURL)
-	if err != nil {
+func applyContextDistro(pkgs []grypePkg.Package, d *distro.Distro) {
+	if d == nil {
 		return
 	}
-	for _, q := range purl.Qualifiers {
-		switch q.Key {
-		case syftPkg.PURLQualifierDistro:
-			name, version := distro.ParseDistroString(q.Value)
-			if name != "" {
-				p.Distro = distro.NewFromNameVersion(name, version)
-			}
-		case syftPkg.PURLQualifierUpstream:
-			// RPM source RPMs are converted to upstream packages by grypePkg.FromPackages.
-			if p.Type != syftPkg.RpmPkg || !strings.HasSuffix(q.Value, ".src.rpm") {
-				addUpstream(p, q.Value)
-			}
+	for i := range pkgs {
+		if pkgs[i].Distro == nil {
+			pkgs[i].Distro = d
 		}
 	}
 }
 
-func applyProperties(p *grypePkg.Package, properties map[string]string) {
-	if srcName := properties["aquasecurity:trivy:SrcName"]; srcName != "" {
-		upstream := srcName
-		if srcVersion := properties["aquasecurity:trivy:SrcVersion"]; srcVersion != "" {
-			upstream += "@" + srcVersion
-		}
-		addUpstream(p, upstream)
+func applyExplicitDetails(p *grypePkg.Package, req Package) {
+	if req.Distro != nil {
+		p.Distro = distro.NewFromNameVersion(req.Distro.Family, req.Distro.Name)
 	}
-	if upstream := properties["grype:upstream"]; upstream != "" {
-		addUpstream(p, upstream)
+	for _, u := range req.Upstreams {
+		p.Upstreams = append(p.Upstreams, grypePkg.UpstreamPackage{Name: u.Name, Version: u.Version})
 	}
-	if d := properties["grype:distro"]; d != "" {
-		name, version := distro.ParseDistroString(d)
-		if name != "" {
-			p.Distro = distro.NewFromNameVersion(name, version)
-		}
-	}
-}
-
-func addUpstream(p *grypePkg.Package, value string) {
-	name, version, _ := strings.Cut(strings.TrimSpace(value), "@")
-	name = strings.TrimSpace(name)
-	version = strings.TrimSpace(version)
-	if name == "" {
-		return
-	}
-	for _, u := range p.Upstreams {
-		if u.Name == name && u.Version == version {
-			return
-		}
-	}
-	p.Upstreams = append(p.Upstreams, grypePkg.UpstreamPackage{Name: name, Version: version})
 }
 
 func mapMatches(matches *match.Matches, bomRefs map[grypePkg.ID]string, ignoreUnfixed bool) []Finding {

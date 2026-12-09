@@ -348,6 +348,100 @@ class GrypeVulnAnalyzerTest {
     }
 
     @Test
+    void testAnalyzeDerivesOsFromPurlDistroQualifier(WireMockRuntimeInfo wmRuntimeInfo) throws Exception {
+        stubFor(post(urlPathEqualTo("/v1/scans"))
+                .willReturn(aResponse()
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"findings\": []}")));
+
+        final Bom bom = Bom.newBuilder()
+                .addComponents(Component.newBuilder()
+                        .setBomRef("1")
+                        .setName("kernel")
+                        .setVersion("7.3.3-300.fc45")
+                        .setPurl("pkg:rpm/fedora/kernel@7.3.3-300.fc45?distro=fedora-45")
+                        .setType(CLASSIFICATION_LIBRARY)
+                        .build())
+                .build();
+
+        assertThat(analyzer.analyze(bom)).isEqualTo(Bom.getDefaultInstance());
+
+        final List<ServeEvent> serveEvents = WireMock.getAllServeEvents();
+        assertThat(serveEvents).hasSize(1);
+        assertThatJson(serveEvents.getFirst().getRequest().getBodyAsString())
+                .node("os").isEqualTo(/* language=JSON */ """
+                        {
+                          "family": "fedora",
+                          "name": "45"
+                        }
+                        """);
+    }
+
+    @Test
+    void testAnalyzeSendsExplicitGrypeMetadata(WireMockRuntimeInfo wmRuntimeInfo) throws Exception {
+        stubFor(post(urlPathEqualTo("/v1/scans"))
+                .willReturn(aResponse()
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"findings\": []}")));
+
+        final Bom bom = Bom.newBuilder()
+                .addComponents(Component.newBuilder()
+                        .setBomRef("1")
+                        .setName("kernel-core")
+                        .setVersion("7.3.3-300.fc45")
+                        .setPurl("pkg:rpm/fedora/kernel-core@7.3.3-300.fc45?arch=x86_64&distro=fedora-45&epoch=1&sourcerpm=kernel-7.3.3-300.fc45.src.rpm")
+                        .setType(CLASSIFICATION_LIBRARY)
+                        .build())
+                .build();
+
+        assertThat(analyzer.analyze(bom)).isEqualTo(Bom.getDefaultInstance());
+
+        final String requestBody = WireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
+        assertThatJson(requestBody).node("os").isEqualTo(/* language=JSON */ """
+                {
+                  "family": "fedora",
+                  "name": "45"
+                }
+                """);
+        assertThatJson(requestBody).node("packages[0].epoch").isEqualTo(1);
+        assertThatJson(requestBody).node("packages[0].distro").isEqualTo(/* language=JSON */ """
+                {
+                  "family": "fedora",
+                  "name": "45"
+                }
+                """);
+        assertThatJson(requestBody).node("packages[0].upstreams[0]").isEqualTo(/* language=JSON */ """
+                {
+                  "name": "kernel",
+                  "version": "7.3.3-300.fc45"
+                }
+                """);
+    }
+
+    @Test
+    void testAnalyzeSendsFullGoModuleName(WireMockRuntimeInfo wmRuntimeInfo) throws Exception {
+        stubFor(post(urlPathEqualTo("/v1/scans"))
+                .willReturn(aResponse()
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"findings\": []}")));
+
+        final Bom bom = Bom.newBuilder()
+                .addComponents(Component.newBuilder()
+                        .setBomRef("1")
+                        .setName("consul")
+                        .setVersion("1.19.0")
+                        .setPurl("pkg:golang/github.com/hashicorp/consul@1.19.0")
+                        .setType(CLASSIFICATION_LIBRARY)
+                        .build())
+                .build();
+
+        assertThat(analyzer.analyze(bom)).isEqualTo(Bom.getDefaultInstance());
+
+        final String requestBody = WireMock.getAllServeEvents().getFirst().getRequest().getBodyAsString();
+        assertThatJson(requestBody).node("packages[0].name").isEqualTo("github.com/hashicorp/consul");
+    }
+
+    @Test
     void testAnalyzeRespectsIgnoreUnfixedOption(WireMockRuntimeInfo wmRuntimeInfo) throws Exception {
         stubFor(post(urlPathEqualTo("/v1/scans"))
                 .willReturn(aResponse()

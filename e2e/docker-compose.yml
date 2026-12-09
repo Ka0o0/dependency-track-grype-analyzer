@@ -36,16 +36,46 @@ services:
       # on the apiserver classpath without changing the image entrypoint.
       - ./build/plugin-lib:/opt/owasp/dependency-track/lib-external:ro
     healthcheck:
-      test: ["CMD", "wget", "-q", "-Y", "off", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:9000/health"]
+      test:
+        [
+          "CMD",
+          "wget",
+          "-q",
+          "-Y",
+          "off",
+          "-T",
+          "3",
+          "-O",
+          "/dev/null",
+          "http://127.0.0.1:9000/health",
+        ]
       interval: 10s
       timeout: 5s
       retries: 30
       start_period: 60s
     restart: unless-stopped
 
+  frontend:
+    image: "dependencytrack/frontend:${DT_APISERVER_VERSION:-5-snapshot}"
+    container_name: dependencytrack-frontend
+    restart: unless-stopped
+    depends_on:
+      apiserver:
+        condition: service_healthy
+    environment:
+      API_BASE_URL: http://127.0.0.1:8080
+    ports:
+      # web UI - nginx routes / here
+      - "127.0.0.1:8082:8080"
+
   grype-db-init:
     image: alpine:3.24
-    command: ["sh", "-c", "mkdir -p /var/lib/grype-db && chown -R 65532:65532 /var/lib/grype-db"]
+    command:
+      [
+        "sh",
+        "-c",
+        "mkdir -p /var/lib/grype-db && chown -R 65532:65532 /var/lib/grype-db",
+      ]
     volumes:
       - grype-db:/var/lib/grype-db
     restart: "no"

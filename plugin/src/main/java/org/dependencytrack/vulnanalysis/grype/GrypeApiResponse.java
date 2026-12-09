@@ -43,6 +43,9 @@ record GrypeScanRequest(List<GrypePackage> packages, GrypeOs os, GrypeScanOption
  * @param version    Version of the package.
  * @param type       Package URL type of the package (e.g. {@code maven}, {@code npm}).
  * @param cpe        CPE of the component the package was created from, if known.
+ * @param epoch      RPM epoch of the package, if known.
+ * @param upstreams  Upstream packages this package was built from, if known.
+ * @param distro     Distro of the package, if known.
  * @param properties Properties of the component the package was created from.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -53,7 +56,26 @@ record GrypePackage(
         String version,
         String type,
         String cpe,
+        Integer epoch,
+        List<GrypeUpstream> upstreams,
+        GrypeDistro distro,
         Map<String, String> properties) {
+}
+
+/**
+ * @param name    Name of the upstream package.
+ * @param version Version of the upstream package, if known.
+ */
+@JsonInclude(JsonInclude.Include.NON_NULL)
+record GrypeUpstream(String name, String version) {
+}
+
+/**
+ * @param family Family of the operating system or distro (e.g. {@code alpine}).
+ * @param name   Version of the operating system or distro (e.g. {@code 3.20}).
+ */
+@JsonInclude(JsonInclude.Include.NON_NULL)
+record GrypeDistro(String family, String name) {
 }
 
 /**

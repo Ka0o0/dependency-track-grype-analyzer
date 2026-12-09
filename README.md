@@ -6,7 +6,7 @@ Grype vulnerability analysis for Dependency-Track 5.x. This repository contains:
 - `plugin/`: a Dependency-Track `vuln-analyzer` extension that calls the server and returns CycloneDX VDR findings.
 - `e2e/`: a Docker Compose stack and scripts for an end-to-end smoke test.
 
-The server keeps one Grype vulnerability DB and matcher set in memory, allows concurrent scans, refreshes the DB in the background, and atomically swaps providers on refresh.
+The server keeps one Grype vulnerability DB and matcher set in memory, allows concurrent scans, refreshes the DB in the background, and atomically swaps providers on refresh. Its matcher configuration mirrors the Grype CLI defaults: stock CPE matching is enabled, missing CPEs are not generated, and RPM packages without an explicit epoch use the `auto` missing-epoch strategy. The `os` field is also applied as package distro context for packages that do not carry their own distro, matching the CLI's SBOM provider behavior.
 
 ## Architecture
 
@@ -257,28 +257,30 @@ Request:
   "packages": [
     {
       "bomRef": "cd72ef49-...",
-      "purl": "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.0",
-      "name": "jackson-databind",
-      "version": "2.18.0",
-      "type": "maven",
+      "purl": "pkg:rpm/fedora/kernel-core@7.3.3-300.fc45?arch=x86_64",
+      "name": "kernel-core",
+      "version": "7.3.3-300.fc45",
+      "type": "rpm",
       "cpe": "cpe:2.3:a:...",
-      "properties": {"aquasecurity:trivy:SrcName": "..."}
+      "epoch": 1,
+      "upstreams": [{"name": "kernel", "version": "7.3.3-300.fc45"}],
+      "distro": {"family": "fedora", "name": "45"}
     }
   ],
-  "os": {"family": "alpine", "name": "3.20"},
+  "os": {"family": "fedora", "name": "45"},
   "options": {"ignoreUnfixed": false}
 }
 ```
 
-`purl` is required for every package. All other package fields are optional; `name`, `version`, and package type are derived from the PURL when omitted. `type` carries the **PURL type** (for example `maven`, `npm`, `deb`, `apk`, `rpm`, `golang`, `pypi`, `gem`, `cargo`, `nuget`, `composer`, `cocoapods`, `swift`, `conan`, `hex`, `pub`) and is mapped directly to the corresponding syft package type. `name` is the PURL name without its namespace. CycloneDX component-type strings such as `library` are still accepted and fall back to the PURL type. If `os` is present, both `family` and `name` are required. `bomRef` is opaque and echoed back on each finding.
+`purl` is required for every package. `name`, `version`, and package type fall back to the PURL when omitted. `type` carries the **PURL type** (for example `maven`, `npm`, `deb`, `apk`, `rpm`, `golang`, `pypi`, `gem`, `cargo`, `nuget`, `composer`, `cocoapods`, `swift`, `conan`, `hex`, `pub`) and is mapped directly to the corresponding syft package type. `bomRef` is opaque and echoed back on each finding.
 
-For RPM PURLs, the `epoch` qualifier is preserved as RPM metadata so Grype's RPM matcher applies it, and a source-RPM `upstream` qualifier such as `kernel-7.3.3-300.fc45.src.rpm` is parsed into the upstream package `kernel@7.3.3-300.fc45`. This keeps matching equivalent to scanning the original Syft SBOM.
+The server is a thin wrapper around Grype: it maps the explicit fields above into Syft/Grype packages and does not interpret Dependency-Track-specific PURL qualifiers or component properties. The plugin is responsible for deriving them:
 
-Supported optional properties:
-
-- `aquasecurity:trivy:SrcName` / `aquasecurity:trivy:SrcVersion` — mapped to a Grype upstream package.
-- `grype:upstream` — `name` or `name@version` upstream package.
-- `grype:distro` — per-package distro override, e.g. `debian-12`.
+- `os` comes from an explicit OS component, or from a PURL `distro` qualifier such as `distro=fedora-45`.
+- `epoch` comes from the RPM PURL `epoch` qualifier.
+- `upstreams` come from `upstream`/`sourcerpm` PURL qualifiers and the `aquasecurity:trivy:SrcName`, `aquasecurity:trivy:SrcVersion`, and `grype:upstream` component properties. A source RPM such as `kernel-7.3.3-300.fc45.src.rpm` becomes `{"name":"kernel","version":"7.3.3-300.fc45"}`.
+- `distro` comes from the PURL `distro` qualifier or the `grype:distro` component property.
+- Go module names include the namespace, for example `github.com/hashicorp/consul`.
 
 Response:
 

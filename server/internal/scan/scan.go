@@ -23,7 +23,20 @@ type Package struct {
 	Version    string            `json:"version,omitempty"`
 	Type       string            `json:"type,omitempty"`
 	CPE        string            `json:"cpe,omitempty"`
+	Epoch      *int              `json:"epoch,omitempty"`
+	Upstreams  []Upstream        `json:"upstreams,omitempty"`
+	Distro     *Distro           `json:"distro,omitempty"`
 	Properties map[string]string `json:"properties,omitempty"`
+}
+
+type Upstream struct {
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
+}
+
+type Distro struct {
+	Family string `json:"family"`
+	Name   string `json:"name"`
 }
 
 type OS struct {
@@ -92,6 +105,17 @@ func (r Request) Validate() error {
 			if _, err := cpe.New(p.CPE, cpe.DeclaredSource); err != nil {
 				return validationErrorf("packages[%d].cpe is invalid: %v", i, err)
 			}
+		}
+		if p.Epoch != nil && *p.Epoch < 0 {
+			return validationErrorf("packages[%d].epoch must not be negative", i)
+		}
+		for j, u := range p.Upstreams {
+			if strings.TrimSpace(u.Name) == "" {
+				return validationErrorf("packages[%d].upstreams[%d].name is required", i, j)
+			}
+		}
+		if p.Distro != nil && (strings.TrimSpace(p.Distro.Family) == "" || strings.TrimSpace(p.Distro.Name) == "") {
+			return validationErrorf("packages[%d].distro.family and distro.name must both be set", i)
 		}
 	}
 	if r.OS != nil && (strings.TrimSpace(r.OS.Family) == "" || strings.TrimSpace(r.OS.Name) == "") {

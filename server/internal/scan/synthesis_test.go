@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strings"
 	"testing"
 
+	"github.com/anchore/grype/grype/distro"
 	grypePkg "github.com/anchore/grype/grype/pkg"
 )
 
@@ -36,11 +36,11 @@ func TestSynthesizePackagesGolden(t *testing.T) {
 	req := Request{
 		Packages: []Package{
 			{
-				BomRef:     "maven-ref",
-				PURL:       "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.0",
-				Type:       "maven",
-				CPE:        "cpe:2.3:a:fasterxml:jackson-databind:2.18.0:*:*:*:*:*:*:*",
-				Properties: map[string]string{"aquasecurity:trivy:SrcName": "jackson", "aquasecurity:trivy:SrcVersion": "2.18.0"},
+				BomRef:    "maven-ref",
+				PURL:      "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.18.0",
+				Type:      "maven",
+				CPE:       "cpe:2.3:a:fasterxml:jackson-databind:2.18.0:*:*:*:*:*:*:*",
+				Upstreams: []Upstream{{Name: "jackson", Version: "2.18.0"}},
 			},
 			{
 				BomRef: "npm-ref",
@@ -48,16 +48,19 @@ func TestSynthesizePackagesGolden(t *testing.T) {
 				Type:   "npm",
 			},
 			{
-				BomRef: "deb-ref",
-				PURL:   "pkg:deb/debian/openssl@3.0.11-1~deb12u1?distro=debian-12&upstream=openssl@3.0.11",
-				Name:   "openssl",
-				Type:   "deb",
+				BomRef:    "deb-ref",
+				PURL:      "pkg:deb/debian/openssl@3.0.11-1~deb12u1",
+				Name:      "openssl",
+				Type:      "deb",
+				Distro:    &Distro{Family: "debian", Name: "12"},
+				Upstreams: []Upstream{{Name: "openssl", Version: "3.0.11"}},
 			},
 			{
-				BomRef:     "apk-ref",
-				PURL:       "pkg:apk/alpine/busybox@1.36.1-r0?distro=alpine-3.20",
-				Type:       "apk",
-				Properties: map[string]string{"aquasecurity:trivy:SrcName": "busybox", "aquasecurity:trivy:SrcVersion": "1.36.1"},
+				BomRef:    "apk-ref",
+				PURL:      "pkg:apk/alpine/busybox@1.36.1-r0",
+				Type:      "apk",
+				Distro:    &Distro{Family: "alpine", Name: "3.20"},
+				Upstreams: []Upstream{{Name: "busybox", Version: "1.36.1"}},
 			},
 			{
 				BomRef: "duplicate-1",
@@ -101,86 +104,100 @@ func TestSynthesizePackagesGolden(t *testing.T) {
 	}
 }
 
-func TestSynthesizePackagesRpmMetadata(t *testing.T) {
-	tests := []struct {
-		name          string
-		purl          string
-		wantEpoch     *int
-		wantUpstreams []grypePkg.UpstreamPackage
-	}{
-		{
-			name:      "DT source RPM qualifier",
-			purl:      "pkg:rpm/fedora/kernel-core@7.3.3-300.fc45?arch=x86_64&distro=fedora-45&epoch=1&upstream=kernel-7.3.3-300.fc45.src.rpm",
-			wantEpoch: intPtr(1),
-			wantUpstreams: []grypePkg.UpstreamPackage{
-				{Name: "kernel", Version: "7.3.3-300.fc45"},
-			},
-		},
-		{
-			name:      "name-at-version upstream qualifier",
-			purl:      "pkg:rpm/fedora/kernel-core@7.3.3-300.fc45?arch=x86_64&distro=fedora-45&epoch=1&upstream=kernel@7.3.3-300.fc45",
-			wantEpoch: intPtr(1),
-			wantUpstreams: []grypePkg.UpstreamPackage{
-				{Name: "kernel", Version: "7.3.3-300.fc45"},
-			},
-		},
-		{
-			name:          "invalid epoch is ignored",
-			purl:          "pkg:rpm/fedora/kernel-core@7.3.3-300.fc45?arch=x86_64&distro=fedora-45&epoch=invalid&upstream=kernel-7.3.3-300.fc45.src.rpm",
-			wantEpoch:     nil,
-			wantUpstreams: []grypePkg.UpstreamPackage{{Name: "kernel", Version: "7.3.3-300.fc45"}},
-		},
+func TestSynthesizePackagesExplicitRpmMetadata(t *testing.T) {
+	req := Request{Packages: []Package{{
+		BomRef:    "rpm-ref",
+		PURL:      "pkg:rpm/fedora/kernel-core@7.3.3-300.fc45?arch=x86_64",
+		Name:      "kernel-core",
+		Version:   "7.3.3-300.fc45",
+		Type:      "rpm",
+		Epoch:     intPtr(1),
+		Upstreams: []Upstream{{Name: "kernel", Version: "7.3.3-300.fc45"}},
+		Distro:    &Distro{Family: "fedora", Name: "45"},
+	}}}
+
+	pkgs, bomRefs, err := synthesizePackages(req)
+	if err != nil {
+		t.Fatalf("synthesizePackages() error = %v", err)
+	}
+	if len(pkgs) != 1 {
+		t.Fatalf("synthesizePackages() returned %d packages, want 1", len(pkgs))
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := Request{Packages: []Package{{
-				BomRef:  "rpm-ref",
-				PURL:    tt.purl,
-				Name:    "kernel-core",
-				Version: "7.3.3-300.fc45",
-				Type:    "rpm",
-			}}}
+	p := pkgs[0]
+	if got := bomRefs[p.ID]; got != "rpm-ref" {
+		t.Errorf("bomRef = %q, want %q", got, "rpm-ref")
+	}
+	metadata, ok := p.Metadata.(grypePkg.RpmMetadata)
+	if !ok {
+		t.Fatalf("metadata type = %T, want grype/pkg.RpmMetadata", p.Metadata)
+	}
+	if metadata.Epoch == nil || *metadata.Epoch != 1 {
+		t.Errorf("epoch = %v, want 1", metadata.Epoch)
+	}
+	wantUpstream := grypePkg.UpstreamPackage{Name: "kernel", Version: "7.3.3-300.fc45"}
+	if !slices.Contains(p.Upstreams, wantUpstream) {
+		t.Errorf("upstreams = %+v, want to contain %+v", p.Upstreams, wantUpstream)
+	}
+	if p.Distro == nil || p.Distro.Type != "fedora" || p.Distro.Version != "45" {
+		t.Errorf("distro = %+v, want fedora 45", p.Distro)
+	}
+}
 
-			pkgs, bomRefs, err := synthesizePackages(req)
-			if err != nil {
-				t.Fatalf("synthesizePackages() error = %v", err)
-			}
-			if len(pkgs) != 1 {
-				t.Fatalf("synthesizePackages() returned %d packages, want 1", len(pkgs))
-			}
+func TestSynthesizePackagesUsesExplicitName(t *testing.T) {
+	req := Request{Packages: []Package{{
+		BomRef:  "go-ref",
+		PURL:    "pkg:golang/github.com/hashicorp/consul@1.19.0",
+		Name:    "github.com/hashicorp/consul",
+		Version: "1.19.0",
+		Type:    "golang",
+	}}}
 
-			p := pkgs[0]
-			if got := bomRefs[p.ID]; got != "rpm-ref" {
-				t.Errorf("bomRef = %q, want %q", got, "rpm-ref")
-			}
-			if p.Version != "7.3.3-300.fc45" {
-				t.Errorf("version = %q, want %q (epoch is applied by the RPM matcher)", p.Version, "7.3.3-300.fc45")
-			}
+	pkgs, _, err := synthesizePackages(req)
+	if err != nil {
+		t.Fatalf("synthesizePackages() error = %v", err)
+	}
+	if len(pkgs) != 1 {
+		t.Fatalf("synthesizePackages() returned %d packages, want 1", len(pkgs))
+	}
+	if got, want := pkgs[0].Name, "github.com/hashicorp/consul"; got != want {
+		t.Errorf("name = %q, want %q", got, want)
+	}
+}
 
-			metadata, ok := p.Metadata.(grypePkg.RpmMetadata)
-			if !ok {
-				t.Fatalf("metadata type = %T, want grype/pkg.RpmMetadata", p.Metadata)
-			}
-			if tt.wantEpoch == nil {
-				if metadata.Epoch != nil {
-					t.Errorf("epoch = %d, want nil", *metadata.Epoch)
-				}
-			} else if metadata.Epoch == nil || *metadata.Epoch != *tt.wantEpoch {
-				t.Errorf("epoch = %v, want %d", metadata.Epoch, *tt.wantEpoch)
-			}
+func TestSynthesizePackagesDoesNotGenerateCPEs(t *testing.T) {
+	req := Request{Packages: []Package{{
+		BomRef:  "oci-ref",
+		PURL:    "pkg:oci/redis@sha256%3A2afba59292f25f5d1af200496db41bea2c6c816b059f57ae74703a50a03a27d0?repository_url=redis&tag=8.6.1-alpine",
+		Name:    "redis",
+		Version: "sha256:2afba59292f25f5d1af200496db41bea2c6c816b059f57ae74703a50a03a27d0",
+		Type:    "oci",
+	}}}
 
-			for _, want := range tt.wantUpstreams {
-				if !slices.Contains(p.Upstreams, want) {
-					t.Errorf("upstreams = %+v, want to contain %+v", p.Upstreams, want)
-				}
-			}
-			for _, upstream := range p.Upstreams {
-				if strings.HasSuffix(upstream.Name, ".src.rpm") {
-					t.Errorf("upstream name %q was not parsed into name@version", upstream.Name)
-				}
-			}
-		})
+	pkgs, _, err := synthesizePackages(req)
+	if err != nil {
+		t.Fatalf("synthesizePackages() error = %v", err)
+	}
+	if len(pkgs) != 1 {
+		t.Fatalf("synthesizePackages() returned %d packages, want 1", len(pkgs))
+	}
+	if len(pkgs[0].CPEs) != 0 {
+		t.Errorf("CPEs = %+v, want none", pkgs[0].CPEs)
+	}
+}
+
+func TestApplyContextDistro(t *testing.T) {
+	existing := distro.NewFromNameVersion("debian", "12")
+	pkgs := []grypePkg.Package{{Name: "no-distro"}, {Name: "with-distro", Distro: existing}}
+	contextDistro := distro.NewFromNameVersion("fedora", "45")
+
+	applyContextDistro(pkgs, contextDistro)
+
+	if pkgs[0].Distro != contextDistro {
+		t.Errorf("package without distro got %v, want context distro %v", pkgs[0].Distro, contextDistro)
+	}
+	if pkgs[1].Distro != existing {
+		t.Errorf("package with existing distro got %v, want unchanged %v", pkgs[1].Distro, existing)
 	}
 }
 
